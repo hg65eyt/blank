@@ -19,16 +19,19 @@ import java.util.List;
  * Auto-created with defaults on first launch.
  */
 public class RandomServerConfig {
+	public static final String DEFAULT_REMOTE_URL = "https://minecraftserve.rs/api/servers?edition=java&per=50";
+
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 	private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("randomserver.json");
 
-	public boolean includeMultiplayerList = true;
+	public boolean includeMultiplayerList = false;
+	public boolean onlyOnlineRemoteServers = true;
 	public boolean avoidImmediateRepeat = true;
 	public boolean showOnTitleScreen = true;
 	public boolean showOnMultiplayerScreen = true;
 	public boolean showOnPauseScreen = false;
-	public String remoteListUrl = "";
-	public int remoteTimeoutMs = 4000;
+	public String remoteListUrl = DEFAULT_REMOTE_URL;
+	public int remoteTimeoutMs = 6000;
 	public List<String> servers = new ArrayList<>();
 
 	public static Path getPath() {
@@ -44,10 +47,10 @@ public class RandomServerConfig {
 						loaded.servers = new ArrayList<>();
 					}
 					if (loaded.remoteListUrl == null) {
-						loaded.remoteListUrl = "";
+						loaded.remoteListUrl = DEFAULT_REMOTE_URL;
 					}
 					if (loaded.remoteTimeoutMs < 500 || loaded.remoteTimeoutMs > 30000) {
-						loaded.remoteTimeoutMs = 4000;
+						loaded.remoteTimeoutMs = 6000;
 					}
 					return loaded;
 				}
