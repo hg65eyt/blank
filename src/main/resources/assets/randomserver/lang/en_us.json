@@ -1,0 +1,11 @@
+{
+  "randomserver.button.random": "Random Server",
+  "randomserver.button.tooltip": "Pick a random server from your pool and connect immediately",
+  "randomserver.button.connecting": "Connecting...",
+  "randomserver.button.back": "Back",
+  "randomserver.button.open_multiplayer": "Open Multiplayer",
+  "randomserver.error.title": "No Random Server Available",
+  "randomserver.error.empty": "Your server pool is empty. Add server addresses to config/randomserver.json or save servers in your Multiplayer list.",
+  "randomserver.error.invalid": "Could not parse a valid server address from the selected entry.",
+  "randomserver.error.fetch": "Could not load the remote server list: %s"
+}

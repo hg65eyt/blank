@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "randomserver",
+  "version": "${version}",
+  "name": "Random Server",
+  "description": "Connect to a random Minecraft server with a single button click.",
+  "authors": [
+    "You"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.example.randomserver.RandomServerClient"
+    ]
+  },
+  "mixins": [
+    "randomserver.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
