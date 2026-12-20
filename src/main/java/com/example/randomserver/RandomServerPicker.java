@@ -27,8 +27,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Builds the candidate server pool from local config, saved Multiplayer servers,
- * and an optional remote URL, then connects directly to a random entry.
+ * Builds the candidate server pool from the public server directory API (by default),
+ * plus optional local config and saved Multiplayer servers, then connects directly to a random entry.
  */
 public final class RandomServerPicker {
 	private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
@@ -55,7 +55,7 @@ public final class RandomServerPicker {
 		RandomServerConfig config = RandomServerConfig.load();
 		RandomServerClient.setConfig(config);
 
-		// Collect local and saved Multiplayer entries on the client thread first.
+		// Collect local and (optionally) saved Multiplayer entries on the client thread first.
 		Map<String, String> pool = new LinkedHashMap<>();
 
 		if (config.includeMultiplayerList) {
@@ -81,9 +81,9 @@ public final class RandomServerPicker {
 			return;
 		}
 
-		// Fetch remote list off the render thread so the UI never freezes.
+		// Fetch remote public servers off the render thread so the UI never freezes.
 		CompletableFuture
-			.supplyAsync(() -> fetchRemoteAddresses(remoteUrl, config.remoteTimeoutMs))
+			.supplyAsync(() -> fetchRemoteAddresses(remoteUrl, config.remoteTimeoutMs, config.onlyOnlineRemoteServers))
 			.whenComplete((remoteEntries, error) -> client.execute(() -> {
 				String fetchError = null;
 				if (error != null) {
@@ -159,7 +159,31 @@ public final class RandomServerPicker {
 		return source.get(ThreadLocalRandom.current().nextInt(source.size()));
 	}
 
-	private static List<String> fetchRemoteAddresses(String url, int timeoutMs) {
+	private static List<String> fetchRemoteAddresses(String url, int timeoutMs, boolean onlyOnline) {
+		String body = httpGet(url, timeoutMs);
+		List<String> results = parseResponseBody(body, onlyOnline);
+
+		// If the API is paginated (like minecraftserve.rs/api/servers), try one random extra page
+		// so players aren't limited to just the first page of top-voted servers.
+		int totalPages = extractTotalPages(body);
+		if (totalPages > 1 && !url.contains("page=")) {
+			int randomPage = ThreadLocalRandom.current().nextInt(2, totalPages + 1);
+			String pagedUrl = url + (url.contains("?") ? "&" : "?") + "page=" + randomPage;
+			try {
+				String pageBody = httpGet(pagedUrl, timeoutMs);
+				List<String> pageResults = parseResponseBody(pageBody, onlyOnline);
+				if (!pageResults.isEmpty()) {
+					results.addAll(pageResults);
+				}
+			} catch (Exception e) {
+				RandomServerClient.LOGGER.debug("Optional random page fetch skipped ({}): {}", pagedUrl, e.getMessage());
+			}
+		}
+
+		return results;
+	}
+
+	private static String httpGet(String url, int timeoutMs) {
 		URI uri = URI.create(url);
 		String scheme = uri.getScheme();
 		if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
@@ -178,7 +202,7 @@ public final class RandomServerPicker {
 			if (response.statusCode() < 200 || response.statusCode() >= 300) {
 				throw new IllegalStateException("HTTP " + response.statusCode());
 			}
-			return parseResponseBody(response.body());
+			return response.body();
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new RuntimeException("Request interrupted", e);
@@ -187,7 +211,25 @@ public final class RandomServerPicker {
 		}
 	}
 
-	private static List<String> parseResponseBody(String body) {
+	private static int extractTotalPages(String body) {
+		if (body == null || body.isBlank()) {
+			return 1;
+		}
+		String trimmed = body.trim();
+		if (!trimmed.startsWith("{")) {
+			return 1;
+		}
+		try {
+			JsonObject obj = JsonParser.parseString(trimmed).getAsJsonObject();
+			if (obj.has("pages") && obj.get("pages").isJsonPrimitive()) {
+				return Math.max(1, obj.get("pages").getAsInt());
+			}
+		} catch (Exception ignored) {
+		}
+		return 1;
+	}
+
+	private static List<String> parseResponseBody(String body, boolean onlyOnline) {
 		List<String> results = new ArrayList<>();
 		if (body == null || body.isBlank()) {
 			return results;
@@ -197,11 +239,11 @@ public final class RandomServerPicker {
 		if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
 			JsonElement root = JsonParser.parseString(trimmed);
 			if (root.isJsonArray()) {
-				extractFromJsonArray(root.getAsJsonArray(), results);
+				extractFromJsonArray(root.getAsJsonArray(), results, onlyOnline);
 			} else if (root.isJsonObject()) {
 				JsonObject obj = root.getAsJsonObject();
 				if (obj.has("servers") && obj.get("servers").isJsonArray()) {
-					extractFromJsonArray(obj.getAsJsonArray("servers"), results);
+					extractFromJsonArray(obj.getAsJsonArray("servers"), results, onlyOnline);
 				}
 			}
 			return results;
@@ -217,16 +259,47 @@ public final class RandomServerPicker {
 		return results;
 	}
 
-	private static void extractFromJsonArray(JsonArray array, List<String> results) {
+	private static void extractFromJsonArray(JsonArray array, List<String> results, boolean onlyOnline) {
 		for (JsonElement element : array) {
 			if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
 				results.add(element.getAsString());
 			} else if (element.isJsonObject()) {
 				JsonObject entry = element.getAsJsonObject();
-				if (entry.has("address") && entry.get("address").isJsonPrimitive()) {
-					results.add(entry.get("address").getAsString());
+
+				// Skip Bedrock entries when the directory includes edition info.
+				if (entry.has("edition") && entry.get("edition").isJsonPrimitive()) {
+					String edition = entry.get("edition").getAsString();
+					if (!edition.equalsIgnoreCase("java")) {
+						continue;
+					}
+				}
+
+				// Skip offline servers when requested and status is provided.
+				if (onlyOnline && entry.has("online") && entry.get("online").isJsonPrimitive()) {
+					if (!entry.get("online").getAsBoolean()) {
+						continue;
+					}
+				}
+
+				String address = null;
+				if (entry.has("host") && entry.get("host").isJsonPrimitive()) {
+					String host = entry.get("host").getAsString().trim();
+					if (!host.isEmpty()) {
+						if (entry.has("port") && entry.get("port").isJsonPrimitive()) {
+							int port = entry.get("port").getAsInt();
+							address = (port > 0 && port != 25565) ? host + ":" + port : host;
+						} else {
+							address = host;
+						}
+					}
+				} else if (entry.has("address") && entry.get("address").isJsonPrimitive()) {
+					address = entry.get("address").getAsString();
 				} else if (entry.has("ip") && entry.get("ip").isJsonPrimitive()) {
-					results.add(entry.get("ip").getAsString());
+					address = entry.get("ip").getAsString();
+				}
+
+				if (address != null && !address.isBlank()) {
+					results.add(address.trim());
 				}
 			}
 		}
